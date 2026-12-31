@@ -6,8 +6,9 @@ struct OpenCodeProvider: UsageProvider {
     let shortCode = "OC"
     let logoResource = "opencode"
 
-    func fetchUsage() async throws -> ProviderUsage {
+    func fetchUsage(onCredential: CredentialHandler) async throws -> ProviderUsage {
         let key = try OpenCodeAuth.loadAPIKey()
+        await onCredential(UsageIdentity(token: key))
         return try await OpenCodeUsageAPI.fetch(apiKey: key).providerUsage
     }
 }
@@ -24,17 +25,19 @@ enum OpenCodeAuth {
     static func loadAPIKey() throws -> String {
         if let env = ProcessInfo.processInfo.environment["OPENCODE_API_KEY"]?.nonBlank { return env }
         if let key = apiKey(at: authURL()) { return key }
-        if let shellHome = LoginShellEnv.value("XDG_DATA_HOME"),
+        let shell = LoginShellEnv.values(["XDG_DATA_HOME", "OPENCODE_API_KEY"])
+        if let shellHome = shell["XDG_DATA_HOME"],
            let key = apiKey(at: authURL(dataHome: shellHome)) {
             return key
         }
-        if let key = LoginShellEnv.value("OPENCODE_API_KEY") { return key }
+        if let key = shell["OPENCODE_API_KEY"] { return key }
         throw ProviderError.notSignedIn(cli: "opencode auth login")
     }
 
+    private static let cache = CredentialFileCache<String>()
+
     private static func apiKey(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return apiKey(fromAuthJSON: data)
+        cache.load(at: url, parse: apiKey(fromAuthJSON:))
     }
 
     static func apiKey(fromAuthJSON data: Data) -> String? {

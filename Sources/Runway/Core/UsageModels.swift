@@ -1,6 +1,6 @@
 import Foundation
 
-struct UsageWindow: Equatable, Sendable {
+struct UsageWindow: Codable, Equatable, Sendable {
     let usedPercent: Double
     let resetsAt: Date?
 
@@ -8,12 +8,12 @@ struct UsageWindow: Equatable, Sendable {
 }
 
 /// A limit that applies to one model only (e.g. Claude's weekly Fable cap), drawn as its own bar.
-struct ScopedUsageWindow: Equatable, Sendable {
+struct ScopedUsageWindow: Codable, Equatable, Sendable {
     let title: String
     let window: UsageWindow
 }
 
-struct ProviderUsage: Equatable, Sendable {
+struct ProviderUsage: Codable, Equatable, Sendable {
     var fiveHour: UsageWindow?
     var weekly: UsageWindow?
     var monthly: UsageWindow?

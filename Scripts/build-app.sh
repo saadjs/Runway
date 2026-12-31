@@ -12,18 +12,20 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
     SIGN_FLAGS+=(--options runtime --timestamp)
 fi
 
-APP_VERSION="${APP_VERSION:-1.12}"
+APP_VERSION="${APP_VERSION:-1.13}"
 APP_BUILD="${APP_BUILD:-1}"
 
 cd "$ROOT"
 swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Runway"
-
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/Runway"
+cp "$BIN_DIR/Runway" "$APP/Contents/MacOS/Runway"
+if [ "$CONFIG" = release ]; then
+    # Keep symbols in the SwiftPM build for diagnostics. Strip only the shipping copy.
+    xcrun strip -x "$APP/Contents/MacOS/Runway"
+fi
 [ -f "$ROOT/Assets/AppIcon.icns" ] && cp "$ROOT/Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Must live in Contents/Resources: codesign rejects unsealed content at the app root.
 RES_BUNDLE="$BIN_DIR/Runway_Runway.bundle"

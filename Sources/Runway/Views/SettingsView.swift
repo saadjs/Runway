@@ -3,7 +3,7 @@ import SwiftUI
 enum SettingsWindow { static let id = "settings" }
 
 struct SettingsView: View {
-    @ObservedObject private var settings = AppSettings.shared
+    @Bindable private var settings = AppSettings.shared
     private let providers = ProviderRegistry.all
 
     private static let customTag = -1

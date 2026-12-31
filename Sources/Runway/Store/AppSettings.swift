@@ -1,33 +1,35 @@
 import Foundation
 import ServiceManagement
-import SwiftUI
+import Observation
 
 @MainActor
-final class AppSettings: ObservableObject {
+@Observable
+final class AppSettings {
     static let shared = AppSettings()
 
     static let refreshPresets = [1, 2, 5, 10, 15, 30]
     static let refreshRange = 1...240
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private enum Key {
         static let refreshIntervalMinutes = "refreshIntervalMinutes"
         static let showResetCountdown = "showResetCountdown"
         static let hiddenProviderIDs = "hiddenProviderIDs"
     }
 
-    @Published var refreshIntervalMinutes: Int {
+    var refreshIntervalMinutes: Int {
         didSet { defaults.set(refreshIntervalMinutes, forKey: Key.refreshIntervalMinutes) }
     }
-    @Published var showResetCountdown: Bool {
+    var showResetCountdown: Bool {
         didSet { defaults.set(showResetCountdown, forKey: Key.showResetCountdown) }
     }
-    @Published var hiddenProviderIDs: Set<String> {
+    var hiddenProviderIDs: Set<String> {
         didSet { defaults.set(Array(hiddenProviderIDs), forKey: Key.hiddenProviderIDs) }
     }
-    @Published private(set) var launchAtLogin: Bool
+    private(set) var launchAtLogin: Bool
 
-    private init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let stored = defaults.object(forKey: Key.refreshIntervalMinutes) as? Int
         refreshIntervalMinutes = stored.map {
             min(max($0, Self.refreshRange.lowerBound), Self.refreshRange.upperBound)

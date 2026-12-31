@@ -3,6 +3,7 @@ import SwiftUI
 struct ProviderCardView: View {
     let provider: any UsageProvider
     let state: ProviderState
+    var savedAt: Date?
     var showResetCountdown = true
 
     var body: some View {
@@ -49,7 +50,11 @@ struct ProviderCardView: View {
                 Text(provider.displayName)
                     .font(.headline)
                 Spacer(minLength: 8)
-                if case let .loaded(usage) = state, let plan = usage.planLabel {
+                if let savedAt {
+                    Text("Saved \(savedAt.formatted(date: .numeric, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if case let .loaded(usage) = state, let plan = usage.planLabel {
                     Text(plan)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

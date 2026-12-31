@@ -3,8 +3,7 @@ import SwiftUI
 @main
 struct RunwayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var store = UsageStore.shared
-    @StateObject private var settings = AppSettings.shared
+    private let store = UsageStore.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -21,21 +20,13 @@ struct RunwayApp: App {
     }
 
     private var menuBarTokens: [MenuBarLabel.Token] {
-        store.providers.filter { settings.isVisible($0) }.map { provider in
-            MenuBarLabel.Token(text: tokenText(for: provider), locked: isBlocked(provider))
+        store.visible.map { monitor in
+            let usage: ProviderUsage?
+            if case let .loaded(value) = monitor.state { usage = value } else { usage = nil }
+            return MenuBarLabel.Token(
+                text: MenuBarLabel.tokenText(shortCode: monitor.provider.shortCode, usage: usage),
+                locked: usage?.isBlocked ?? false)
         }
-    }
-
-    private func tokenText(for provider: any UsageProvider) -> String {
-        if case let .loaded(usage) = store.state(for: provider) {
-            return MenuBarLabel.tokenText(shortCode: provider.shortCode, usage: usage)
-        }
-        return MenuBarLabel.tokenText(shortCode: provider.shortCode, usage: nil)
-    }
-
-    private func isBlocked(_ provider: any UsageProvider) -> Bool {
-        if case let .loaded(usage) = store.state(for: provider) { return usage.isBlocked }
-        return false
     }
 }
 

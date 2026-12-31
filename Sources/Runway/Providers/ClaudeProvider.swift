@@ -10,9 +10,10 @@ struct ClaudeProvider: UsageProvider {
     private static let keychainService = "Claude Code-credentials"
     private static let cache = CredentialCache()
 
-    func fetchUsage() async throws -> ProviderUsage {
+    func fetchUsage(onCredential: CredentialHandler) async throws -> ProviderUsage {
         let cliCandidates = await Self.cache.current(
             sourceVersion: Self.credentialsVersion(),
+            desktopVersion: { ClaudeDesktopCredentials.version() },
             loader: { Self.loadCLICandidates() })
         var lastError: Error = ProviderError.tokenExpired(cli: "claude")
         var attemptedTokens = Set<String>()
@@ -24,6 +25,7 @@ struct ClaudeProvider: UsageProvider {
                 continue
             }
             do {
+                await onCredential(UsageIdentity(token: creds.accessToken))
                 let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
                 return usage.providerUsage(planLabel: creds.planLabel)
             } catch {
@@ -38,6 +40,7 @@ struct ClaudeProvider: UsageProvider {
         // Reading the desktop app's safe-storage password can prompt, so only after every CLI credential failed.
         let candidates = await Self.cache.includingDesktopFallback(
             primaryCandidates: cliCandidates,
+            desktopVersion: { ClaudeDesktopCredentials.version() },
             loader: { ClaudeDesktopCredentials.load() })
         guard !candidates.isEmpty else { throw ProviderError.notSignedIn(cli: "claude") }
 
@@ -47,6 +50,7 @@ struct ClaudeProvider: UsageProvider {
                 continue
             }
             do {
+                await onCredential(UsageIdentity(token: creds.accessToken))
                 let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
                 return usage.providerUsage(planLabel: creds.planLabel)
             } catch {
@@ -97,16 +101,14 @@ struct ClaudeProvider: UsageProvider {
             .appendingPathComponent(".claude/.credentials.json")
     }
 
-    /// Changes on re-login so another account's still-valid token isn't kept. Keyed on the desktop token blob,
-    /// not `config.json`'s mtime, which churns with UI state.
+    /// Track CLI logins separately so the common path never reads the desktop config.
     private static func credentialsVersion() -> String {
         let dates = [
             Keychain.modificationDate(service: keychainService),
             modificationDate(of: credentialsFileURL),
         ]
         .map { $0.map { "\($0.timeIntervalSince1970)" } ?? "-" }
-        let desktop = ClaudeDesktopCredentials.tokenCacheBlob().map { "\($0.hashValue)" } ?? "-"
-        return (dates + [desktop]).joined(separator: "|")
+        return dates.joined(separator: "|")
     }
 
     private static func modificationDate(of url: URL) -> Date? {
@@ -142,12 +144,15 @@ actor CredentialCache {
     private var validUntil: Date?
     private var includesDesktopFallback = false
     private var sourceVersion: String?
+    private var cachedDesktopVersion: Int?
 
     func current(
         sourceVersion: String? = nil,
+        desktopVersion: @Sendable () -> Int? = { nil },
         loader: @Sendable () -> [ClaudeProvider.Credentials]
     ) async -> [ClaudeProvider.Credentials] {
-        if isValid, sourceVersion == self.sourceVersion, let cached {
+        if isValid, sourceVersion == self.sourceVersion, let cached,
+           !includesDesktopFallback || desktopVersion() == cachedDesktopVersion {
             return cached
         }
         let fresh = loader()
@@ -158,6 +163,7 @@ actor CredentialCache {
 
     func includingDesktopFallback(
         primaryCandidates: [ClaudeProvider.Credentials],
+        desktopVersion: @Sendable () -> Int? = { nil },
         loader: @Sendable () -> [ClaudeProvider.Credentials]
     ) async -> [ClaudeProvider.Credentials] {
         if isValid, includesDesktopFallback, let cached {
@@ -165,6 +171,7 @@ actor CredentialCache {
         }
 
         let primary = isValid ? (cached ?? primaryCandidates) : primaryCandidates
+        cachedDesktopVersion = desktopVersion()
         let desktop = loader()
         var seenTokens = Set<String>()
         let combined = (primary + desktop).filter {
@@ -239,11 +246,15 @@ enum ClaudeDesktopCredentials {
             .appendingPathComponent("Library/Application Support/Claude/config.json")
     }
 
-    static func tokenCacheBlob() -> String? {
-        guard let data = try? Data(contentsOf: configURL),
-              let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        return (cfg["oauth:tokenCacheV2"] as? String) ?? (cfg["oauth:tokenCache"] as? String)
+    private static let blobCache = CredentialFileCache<String>()
+
+    static func version() -> Int? { tokenCacheBlob()?.hashValue }
+
+    private static func tokenCacheBlob() -> String? {
+        blobCache.load(at: configURL) { data in
+            guard let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return (cfg["oauth:tokenCacheV2"] as? String) ?? (cfg["oauth:tokenCache"] as? String)
+        }
     }
 
     private static func safeStoragePassword() -> String? {

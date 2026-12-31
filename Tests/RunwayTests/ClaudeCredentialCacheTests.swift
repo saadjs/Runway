@@ -148,6 +148,19 @@ final class ClaudeCredentialCacheTests: XCTestCase {
         XCTAssertEqual(desktopLoads.value, 2)
     }
 
+    func testDesktopCheckedOnlyAfterFallbackAndReloadedOnRotation() async {
+        let cache = CredentialCache()
+        let cli = credential(token: "cli")
+        let desktop = credential(token: "desktop")
+        _ = await cache.current { [cli] }
+        _ = await cache.current(desktopVersion: { XCTFail("Unnecessary desktop lookup"); return nil }) { [] }
+        _ = await cache.includingDesktopFallback(primaryCandidates: [cli], desktopVersion: { 1 }) { [desktop] }
+        let unchanged = await cache.current(desktopVersion: { 1 }) { [] }
+        XCTAssertEqual(unchanged.map(\.accessToken), ["cli", "desktop"])
+        let changed = await cache.current(desktopVersion: { 2 }) { [cli] }
+        XCTAssertEqual(changed.map(\.accessToken), ["cli"])
+    }
+
     private func credential(
         token: String,
         expiresAt: Date? = nil

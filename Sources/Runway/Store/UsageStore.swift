@@ -1,73 +1,64 @@
-import Combine
-import Foundation
-import SwiftUI
+import AppKit
+import Observation
 
 @MainActor
-final class UsageStore: ObservableObject {
-    static let shared = UsageStore()
+@Observable
+final class UsageStore {
+    static let shared = UsageStore(settings: .shared)
 
-    @Published private(set) var states: [String: ProviderState] = [:]
-    @Published private(set) var lastUpdated: Date?
-    @Published private(set) var isRefreshing = false
+    private let monitors: [ProviderMonitor]
+    private let settings: AppSettings
+    private var screensAsleep = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    let providers = ProviderRegistry.all
+    init(providers: [any UsageProvider] = ProviderRegistry.all,
+         settings: AppSettings, defaults: UserDefaults = .standard) {
+        self.settings = settings
+        monitors = providers.map { ProviderMonitor(provider: $0, defaults: defaults) }
+    }
 
-    private var timer: Timer?
-    private var cancellables: Set<AnyCancellable> = []
-    private let minimumRefreshInterval: TimeInterval = 30
+    deinit {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers { center.removeObserver(observer) }
+    }
 
-    init() {
-        for provider in providers { states[provider.id] = .loading }
+    var visible: [ProviderMonitor] {
+        monitors.filter { settings.isVisible($0.provider) }
     }
 
     func start() {
-        Task { await refresh() }
-        scheduleTimer(minutes: AppSettings.shared.refreshIntervalMinutes)
-        // `@Published` emits in `willSet`, so use the delivered value, not the stale property.
-        AppSettings.shared.$refreshIntervalMinutes
-            .dropFirst()
-            .sink { [weak self] minutes in self?.scheduleTimer(minutes: minutes) }
-            .store(in: &cancellables)
-    }
-
-    private func scheduleTimer(minutes: Int) {
-        timer?.invalidate()
-        let interval = TimeInterval(minutes * 60)
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
-        }
-        timer?.tolerance = interval * 0.1
-    }
-
-    /// Non-forced refreshes are throttled to stay under Anthropic's rate limit.
-    func refresh(force: Bool = false) async {
-        guard !isRefreshing else { return }
-        if !force, let last = lastUpdated, Date().timeIntervalSince(last) < minimumRefreshInterval {
-            return
-        }
-        isRefreshing = true
-        defer { isRefreshing = false }
-
-        await withTaskGroup(of: (String, ProviderState).self) { group in
-            for provider in providers {
-                group.addTask {
-                    do {
-                        let usage = try await provider.fetchUsage()
-                        return (provider.id, .loaded(usage))
-                    } catch {
-                        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        return (provider.id, .failed(message))
-                    }
+        guard observers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.screensAsleep = name == NSWorkspace.screensDidSleepNotification
+                    self?.configure()
                 }
-            }
-            for await (id, state) in group {
-                if states[id] != state { states[id] = state }
-            }
+            })
         }
-        lastUpdated = Date()
+        observeSettings()
     }
 
-    func state(for provider: any UsageProvider) -> ProviderState {
-        states[provider.id] ?? .loading
+    private func observeSettings() {
+        withObservationTracking {
+            _ = settings.hiddenProviderIDs
+            _ = settings.refreshIntervalMinutes
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSettings() }
+        }
+        configure()
+    }
+
+    private func configure() {
+        for monitor in monitors {
+            monitor.configure(visible: settings.isVisible(monitor.provider),
+                              interval: TimeInterval(settings.refreshIntervalMinutes * 60),
+                              paused: screensAsleep)
+        }
+    }
+
+    func refresh(force: Bool = false) {
+        for monitor in visible { monitor.refresh(force: force) }
     }
 }

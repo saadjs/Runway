@@ -141,9 +141,12 @@ final class OpenCodeUsageTests: XCTestCase {
 
     func testLoginShellEnvRecoversAProfileVariable() throws {
         LoginShellEnv.resetCacheForTesting()
-        XCTAssertNil(LoginShellEnv.value("RUNWAY_DEFINITELY_UNSET_VAR"))
-        XCTAssertEqual(LoginShellEnv.value("HOME")?.isEmpty, false)
-        XCTAssertNil(LoginShellEnv.value("BAD; rm -rf /"))
+        let names = ["RUNWAY_DEFINITELY_UNSET_VAR", "HOME", "RUNWAY_ANOTHER_UNSET_VAR"]
+        XCTAssertEqual(LoginShellEnv.readFromLoginShell(names), [nil, NSHomeDirectory(), nil])
+        let values = LoginShellEnv.values(names)
+        XCTAssertEqual(values, ["HOME": NSHomeDirectory()])
+        XCTAssertEqual(LoginShellEnv.values(names), values)
+        XCTAssertTrue(LoginShellEnv.values(["BAD; rm -rf /"]).isEmpty)
     }
 
     private func decode(_ json: String) throws -> OpenCodeUsageAPI.Response {

@@ -6,12 +6,14 @@ struct CodexProvider: UsageProvider {
     let shortCode = "CX"
     let logoResource = "codex"
 
-    func fetchUsage() async throws -> ProviderUsage {
+    func fetchUsage(onCredential: CredentialHandler) async throws -> ProviderUsage {
         var creds = try CodexAuth.load()
+        await onCredential(UsageIdentity(token: creds.accessToken, accountID: creds.accountId))
         do {
             return try await Self.fetch(with: creds)
         } catch ProviderError.tokenExpired {
             creds = try await CodexAuth.refresh(creds)
+            await onCredential(UsageIdentity(token: creds.accessToken, accountID: creds.accountId))
             return try await Self.fetch(with: creds)
         }
     }
@@ -43,13 +45,20 @@ enum CodexAuth {
 
     static func authURL() -> URL { homeURL().appendingPathComponent("auth.json") }
 
+    private static let cache = CredentialFileCache<Credentials>()
+
     static func load() throws -> Credentials {
-        let url = authURL()
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let creds = cache.load(at: authURL(), parse: parse) else {
+            throw ProviderError.notSignedIn(cli: "codex")
+        }
+        return creds
+    }
+
+    private static func parse(_ data: Data) -> Credentials? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = root["tokens"] as? [String: Any],
               let access = tokens["access_token"] as? String, !access.isEmpty
-        else { throw ProviderError.notSignedIn(cli: "codex") }
+        else { return nil }
 
         let refresh = tokens["refresh_token"] as? String ?? ""
         let accountId = (tokens["account_id"] as? String) ?? accountIdFromIDToken(tokens["id_token"] as? String)
@@ -57,7 +66,12 @@ enum CodexAuth {
     }
 
     static func refresh(_ creds: Credentials) async throws -> Credentials {
-        guard !creds.refreshToken.isEmpty else { throw ProviderError.tokenExpired(cli: "codex") }
+        // The CLI may have refreshed or switched accounts during the usage request.
+        let latest = try load()
+        if latest.accessToken != creds.accessToken || latest.accountId != creds.accountId {
+            return latest
+        }
+        guard !latest.refreshToken.isEmpty else { throw ProviderError.tokenExpired(cli: "codex") }
 
         var request = URLRequest(url: URL(string: "https://auth.openai.com/oauth/token")!)
         request.httpMethod = "POST"
@@ -66,7 +80,7 @@ enum CodexAuth {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
             "grant_type": "refresh_token",
-            "refresh_token": creds.refreshToken,
+            "refresh_token": latest.refreshToken,
             "scope": "openid profile email",
         ])
 
@@ -75,18 +89,22 @@ enum CodexAuth {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { throw ProviderError.tokenExpired(cli: "codex") }
 
-        var updated = creds
+        var updated = latest
         updated.accessToken = json["access_token"] as? String ?? creds.accessToken
-        updated.refreshToken = json["refresh_token"] as? String ?? creds.refreshToken
-        writeBack(updated, newIDToken: json["id_token"] as? String)
-        return updated
+        updated.refreshToken = json["refresh_token"] as? String ?? latest.refreshToken
+        return try writeBack(updated, replacing: latest, newIDToken: json["id_token"] as? String)
     }
 
-    private static func writeBack(_ creds: Credentials, newIDToken: String?) {
-        let url = authURL()
-        var root = (try? Data(contentsOf: url))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        var tokens = root["tokens"] as? [String: Any] ?? [:]
+    static func writeBack(_ creds: Credentials, replacing old: Credentials,
+                          newIDToken: String?, to url: URL = authURL()) throws -> Credentials {
+        let data = try Data(contentsOf: url)
+        guard let current = parse(data),
+              var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var tokens = root["tokens"] as? [String: Any] else {
+            throw ProviderError.notSignedIn(cli: "codex")
+        }
+        guard current.accessToken == old.accessToken, current.refreshToken == old.refreshToken,
+              current.accountId == old.accountId else { return current }
         tokens["access_token"] = creds.accessToken
         tokens["refresh_token"] = creds.refreshToken
         if let newIDToken { tokens["id_token"] = newIDToken }
@@ -94,8 +112,9 @@ enum CodexAuth {
         root["tokens"] = tokens
         root["last_refresh"] = ISO8601DateFormatter().string(from: Date())
 
-        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted]) else { return }
-        try? out.write(to: url, options: .atomic)
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted])
+        try out.write(to: url, options: .atomic)
+        return creds
     }
 
     private static func accountIdFromIDToken(_ idToken: String?) -> String? {

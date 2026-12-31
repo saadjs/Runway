@@ -1,13 +1,9 @@
 import SwiftUI
 
 struct MenuView: View {
-    @ObservedObject var store: UsageStore
-    @ObservedObject private var settings = AppSettings.shared
+    let store: UsageStore
+    private let settings = AppSettings.shared
     @Environment(\.openWindow) private var openWindow
-
-    private var visibleProviders: [any UsageProvider] {
-        store.providers.filter { settings.isVisible($0) }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,27 +17,28 @@ struct MenuView: View {
                 .help("Settings")
                 .keyboardShortcut(",", modifiers: .command)
                 Button {
-                    Task { await store.refresh(force: true) }
+                    store.refresh(force: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .frame(width: 16, height: 16)
                 }
-                .disabled(store.isRefreshing)
+                .disabled(store.visible.allSatisfy { $0.request != nil })
                 .help("Refresh now")
                 .keyboardShortcut("r", modifiers: .command)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
 
-            if visibleProviders.isEmpty {
+            if store.visible.isEmpty {
                 Text("All providers hidden — enable them in Settings.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ForEach(visibleProviders, id: \.id) { provider in
-                    ProviderCardView(provider: provider,
-                                     state: store.state(for: provider),
+                ForEach(store.visible) { monitor in
+                    ProviderCardView(provider: monitor.provider,
+                                     state: monitor.state,
+                                     savedAt: monitor.showingSnapshot ? monitor.updatedAt : nil,
                                      showResetCountdown: settings.showResetCountdown)
                 }
             }
@@ -62,7 +59,7 @@ struct MenuView: View {
         }
         .padding()
         .frame(width: 320)
-        .onAppear { Task { await store.refresh() } }
+        .onAppear { store.refresh() }
     }
 
     private func openSettings() {
@@ -71,7 +68,9 @@ struct MenuView: View {
     }
 
     private var footerText: String {
-        guard let updated = store.lastUpdated else { return "Updating…" }
-        return "Updated \(updated.formatted(date: .omitted, time: .shortened))"
+        guard let updated = store.visible.compactMap({ $0.showingSnapshot ? nil : $0.updatedAt }).max() else {
+            return store.visible.contains { $0.request != nil } ? "Updating…" : ""
+        }
+        return "Last update \(updated.formatted(date: .omitted, time: .shortened))"
     }
 }

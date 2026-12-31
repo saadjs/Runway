@@ -30,7 +30,12 @@
 - Shows each provider's rolling 5-hour and 7-day windows — plus a monthly one
   where the provider has it — with a percentage and an optional reset countdown.
 - The menu-bar label shows every provider's current 5-hour usage at a glance.
-- Refreshes on launch, on a configurable interval (default 5 min), and on demand.
+- Refreshes only visible providers, independently, on launch, on a configurable
+  interval (default 5 min), and on demand. Polling pauses while displays sleep.
+  Failed requests retry at longer intervals. Manual refresh skips the wait.
+- Shows timestamped usage from the last successful check while refreshing on
+  launch. The local snapshot contains usage and a credential fingerprint.
+  A different login or token, a reset, or 24 hours of age invalidates it.
 - Settings (⌘,): launch at login, refresh interval (presets or a custom value),
   per-provider show/hide, and a toggle for the reset countdown.
 
@@ -89,8 +94,8 @@ repo secret, and a local `runway-notary` notarytool keychain profile for signing
 The app is intentionally modular. To support a new app:
 
 1. Add a type conforming to `UsageProvider` in `Sources/Runway/Providers/`,
-   implementing `fetchUsage() -> ProviderUsage` (a `fiveHour` and `weekly`
-   `UsageWindow`).
+   implementing `fetchUsage(onCredential:) async throws -> ProviderUsage` (a `fiveHour` and `weekly`
+   `UsageWindow`). Report the credential identity before each request, including retries.
 2. Drop its logo PDF in `Sources/Runway/Resources/` and reference it via
    `logoResource`.
 3. Append it to `ProviderRegistry.all`.
@@ -104,7 +109,7 @@ Sources/Runway/
   App/        RunwayApp.swift        MenuBarExtra + accessory policy
   Core/       UsageModels, UsageProvider, ProviderRegistry, Keychain
   Providers/  ClaudeProvider, CodexProvider, OpenCodeProvider
-  Store/      UsageStore, AppSettings    refresh loop + state, preferences
+  Store/      UsageStore, ProviderMonitor, AppSettings    refresh scheduling, snapshots, preferences
   Views/      MenuView, ProviderCardView, UsageBarView, SettingsView, Support
   Resources/  claude.pdf, codex.pdf, opencode.pdf   official logos (template-tinted)
 ```

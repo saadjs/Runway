@@ -5,15 +5,28 @@ enum LoginShellEnv {
     private static let lock = NSLock()
     private static var cache: [String: String?] = [:]
 
-    static func value(_ name: String) -> String? {
-        if let direct = ProcessInfo.processInfo.environment[name]?.nonBlank { return direct }
-
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached = cache[name] { return cached }
-        let resolved = readFromLoginShell(name)
-        cache[name] = resolved
-        return resolved
+    static func values(_ names: [String]) -> [String: String] {
+        let environment = ProcessInfo.processInfo.environment
+        return lock.withLock {
+            var result: [String: String] = [:]
+            var missing: [String] = []
+            for name in names {
+                if let direct = environment[name]?.nonBlank {
+                    result[name] = direct
+                } else if let cached = cache[name] {
+                    result[name] = cached
+                } else {
+                    missing.append(name)
+                }
+            }
+            if !missing.isEmpty, let values = readFromLoginShell(missing) {
+                for (name, value) in zip(missing, values) {
+                    cache.updateValue(value, forKey: name)
+                    result[name] = value
+                }
+            }
+            return result
+        }
     }
 
     static func resetCacheForTesting() {
@@ -22,13 +35,15 @@ enum LoginShellEnv {
         lock.unlock()
     }
 
-    private static func readFromLoginShell(_ name: String, timeout: TimeInterval = 2.0) -> String? {
-        // Interpolated into a shell command, so accept only variable-name characters.
-        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
-
+    static func readFromLoginShell(_ names: [String], timeout: TimeInterval = 2) -> [String?]? {
+        // Names are interpolated into the shell command.
+        guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" } })
+        else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: loginShellPath())
-        process.arguments = ["-lc", "printf %s \"${\(name)-}\""]
+        // The leading separator isolates profile output from the first value.
+        let arguments = names.map { "\"${\($0)-}\"" }.joined(separator: " ")
+        process.arguments = ["-lc", "printf '\\0%s' \(arguments)"]
         let stdout = Pipe()
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
@@ -49,9 +64,11 @@ enum LoginShellEnv {
             process.terminate()
             return nil
         }
-        _ = drained.wait(timeout: .now() + 1.0)
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: box.data, encoding: .utf8)?.nonBlank
+        guard drained.wait(timeout: .now() + 1) == .success, process.terminationStatus == 0,
+              let output = String(data: box.data, encoding: .utf8) else { return nil }
+        let parts = output.components(separatedBy: "\0").dropFirst()
+        guard parts.count == names.count else { return nil }
+        return parts.map(\.nonBlank)
     }
 
     private final class OutputBox: @unchecked Sendable {
